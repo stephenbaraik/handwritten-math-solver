@@ -177,6 +177,64 @@ def load_and_resize_mnist(target_size: int = 32) -> tuple:
     return X, y.astype(np.int32)
 
 
+# ── Advanced Augmentation Transforms ───────────────────────────────────────────
+
+
+def elastic_distortion(image: np.ndarray, alpha: float = 36.0,
+                       sigma: float = 6.0) -> np.ndarray:
+    """
+    Apply elastic deformation to simulate natural handwriting variation.
+    Warps the image using random displacement fields smoothed with Gaussian blur.
+    """
+    h, w = image.shape[:2]
+    dx = cv2.GaussianBlur(
+        (np.random.rand(h, w).astype(np.float32) * 2 - 1), (0, 0), sigma
+    ) * alpha
+    dy = cv2.GaussianBlur(
+        (np.random.rand(h, w).astype(np.float32) * 2 - 1), (0, 0), sigma
+    ) * alpha
+    x_grid, y_grid = np.meshgrid(np.arange(w), np.arange(h))
+    map_x = (x_grid + dx).astype(np.float32)
+    map_y = (y_grid + dy).astype(np.float32)
+    return cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REFLECT_101)
+
+
+def morphological_augment(image: np.ndarray) -> np.ndarray:
+    """
+    Randomly apply erosion or dilation to simulate different pen thicknesses.
+    Erosion = thin strokes (fine pen), Dilation = thick strokes (marker).
+    """
+    kernel_size = np.random.choice([2, 3])
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    if np.random.rand() > 0.5:
+        return cv2.erode(image, kernel, iterations=1)
+    else:
+        return cv2.dilate(image, kernel, iterations=1)
+
+
+def augment_single_image(image: np.ndarray) -> np.ndarray:
+    """Apply a random combination of advanced augmentations to a single image."""
+    img = image.copy()
+
+    # Elastic distortion (~50% chance)
+    if np.random.rand() > 0.5:
+        alpha = np.random.uniform(20, 40)
+        sigma = np.random.uniform(4, 7)
+        img = elastic_distortion(img, alpha, sigma)
+
+    # Morphological augment (~30% chance)
+    if np.random.rand() > 0.7:
+        img = morphological_augment(img)
+
+    # Random brightness/contrast jitter (~40% chance)
+    if np.random.rand() > 0.6:
+        factor = np.random.uniform(0.8, 1.2)
+        img = np.clip(img.astype(np.float32) * factor, 0, 255).astype(np.uint8)
+
+    return img
+
+
 # ── Augmentation ───────────────────────────────────────────────────────────────
 
 
@@ -291,6 +349,16 @@ def build_dataset():
     if len(X_hasy) == 0:
         print("[WARNING] No HASYv2 data loaded. Generating synthetic operator data …")
         X_hasy, y_hasy = generate_synthetic_operators()
+    else:
+        # Fill in any operator classes that HASYv2 didn't provide
+        X_synth, y_synth = generate_synthetic_operators()
+        hasy_classes = set(np.unique(y_hasy))
+        missing_mask = np.array([c not in hasy_classes for c in y_synth])
+        if np.any(missing_mask):
+            missing_classes = sorted(set(y_synth[missing_mask]))
+            print(f"[INFO] HASYv2 missing classes {missing_classes}, adding synthetic samples")
+            X_hasy = np.concatenate([X_hasy, X_synth[missing_mask]])
+            y_hasy = np.concatenate([y_hasy, y_synth[missing_mask]])
 
     # 3. Merge
     X = np.concatenate([X_mnist, X_hasy], axis=0)
@@ -305,6 +373,16 @@ def build_dataset():
     print("[INFO] Extra augmentation for operator classes …")
     X, y = augment_operators_heavily(X, y, config.TARGET_OPERATOR_SAMPLES_PER_CLASS)
     print(f"[INFO] After augmentation: {len(X)} total samples.")
+
+    # 4b. Apply advanced augmentations (elastic distortion, morphological) to a
+    # subset for extra diversity without bloating the dataset
+    print("[INFO] Applying advanced augmentations (elastic, morphological) …")
+    advanced_ratio = 0.15  # augment 15% of samples
+    n_advanced = int(len(X) * advanced_ratio)
+    indices = np.random.choice(len(X), size=n_advanced, replace=False)
+    for idx in indices:
+        X[idx] = augment_single_image(X[idx])
+    print(f"[INFO] Advanced augmentation applied to {n_advanced} samples.")
 
     # 5. Normalize to [0, 1] and reshape to (N, 32, 32, 1)
     X = X.astype(np.float32) / 255.0

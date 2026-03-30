@@ -51,29 +51,53 @@ def to_numpy(image) -> np.ndarray:
 def preprocess_image(image) -> np.ndarray:
     """
     Convert image to a binary mask (white foreground on black background).
-    Returns the binary image.
+
+    Uses a multi-strategy approach:
+      1. CLAHE for contrast normalization (handles uneven lighting)
+      2. Otsu binarization as primary
+      3. Adaptive thresholding as fallback when Otsu produces poor results
+      4. Auto-polarity correction for white-on-black inputs (canvas)
+      5. Morphological opening to remove small noise specks
     """
     bgr = to_numpy(image)
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-    # Gaussian blur to reduce noise
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    # CLAHE: normalize contrast across the image (handles shadows, uneven lighting)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+    enhanced = clahe.apply(gray)
 
-    # Otsu binarization with inverse (white foreground)
-    _, binary = cv2.threshold(
-        blurred,
-        0,
-        255,
-        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
+    # Gaussian blur to reduce noise
+    blurred = cv2.GaussianBlur(enhanced, (5, 5), 0)
+
+    # Primary: Otsu binarization
+    _, binary_otsu = cv2.threshold(
+        blurred, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU,
     )
 
+    # Fallback: Adaptive thresholding for images with uneven backgrounds
+    binary_adaptive = cv2.adaptiveThreshold(
+        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV, blockSize=15, C=8,
+    )
+
+    # Choose method: if Otsu produces too few or too many foreground pixels,
+    # use adaptive thresholding instead
+    otsu_ratio = float(np.mean(binary_otsu > 0))
+    if otsu_ratio < 0.01 or otsu_ratio > 0.6:
+        binary = binary_adaptive
+    else:
+        binary = binary_otsu
+
     # Auto-correct polarity for white-on-black inputs (e.g., canvas).
-    # Foreground ink should be sparse; if too much is white, invert.
     white_ratio = float(np.mean(binary > 0))
     if white_ratio > 0.5:
         binary = 255 - binary
 
-    # Remove tiny noise specks while preserving strokes.
+    # Morphological opening: remove isolated noise pixels while preserving strokes
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2, 2))
+    binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, open_kernel)
+
+    # Median blur for remaining salt-and-pepper noise
     binary = cv2.medianBlur(binary, 3)
 
     return binary
@@ -96,16 +120,33 @@ def dilate_strokes(binary: np.ndarray) -> np.ndarray:
 def find_symbol_contours(binary: np.ndarray) -> list:
     """
     Find bounding rectangles for all significant contours.
-    Returns list of (x, y, w, h) tuples, filtered by minimum area.
+    Returns list of (x, y, w, h) tuples, filtered by minimum area and
+    relative size (rejects specks that are too small relative to the
+    median symbol size).
     """
     contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    boxes = []
+    raw_boxes = []
     for cnt in contours:
         area = cv2.contourArea(cnt)
         if area < config.MIN_CONTOUR_AREA:
             continue
         x, y, w, h = cv2.boundingRect(cnt)
-        boxes.append((x, y, w, h))
+        raw_boxes.append((x, y, w, h))
+
+    if len(raw_boxes) <= 1:
+        return raw_boxes
+
+    # Relative size filter: reject boxes whose area is <10% of the median
+    # box area (likely noise specks that passed the absolute threshold)
+    areas = [w * h for (_, _, w, h) in raw_boxes]
+    median_area = float(np.median(areas))
+    if median_area > 0:
+        boxes = [
+            b for b in raw_boxes
+            if (b[2] * b[3]) >= median_area * 0.1
+        ]
+    else:
+        boxes = raw_boxes
 
     return boxes
 

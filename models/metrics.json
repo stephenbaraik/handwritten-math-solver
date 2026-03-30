@@ -1,0 +1,8 @@
+{
+  "test_loss": 0.1224888488650322,
+  "test_accuracy": 0.0,
+  "tta_accuracy": 0.9930985915492958,
+  "num_test_samples": 21300,
+  "num_classes": 16,
+  "model_type": "residual"
+}

@@ -158,13 +158,17 @@ def get_label_map():
 # ── Prediction ─────────────────────────────────────────────────────────────────
 
 
-def predict_segments(model, segments: list) -> tuple:
+def predict_segments(model, segments: list, use_tta: bool = True) -> tuple:
     """
-    Run batch prediction on extracted segments.
+    Run batch prediction on extracted segments with optional Test-Time Augmentation.
+
+    TTA applies small random rotations and averages predictions for more
+    robust classification, especially on ambiguous handwritten symbols.
 
     Args:
         model:    loaded Keras model
         segments: list of (32, 32, 1) float32 arrays
+        use_tta:  whether to apply test-time augmentation
 
     Returns:
         predictions:  list of int class indices
@@ -174,8 +178,36 @@ def predict_segments(model, segments: list) -> tuple:
     if not segments:
         return [], [], np.array([])
 
+    import cv2
+
     batch = np.array(segments)  # (N, 32, 32, 1)
     probabilities = model.predict(batch, verbose=0)
+
+    if use_tta:
+        n_augments = 4
+        for _ in range(n_augments):
+            aug_batch = batch.copy()
+            for i in range(len(aug_batch)):
+                img = (aug_batch[i].squeeze() * 255).astype(np.uint8)
+                h, w = img.shape
+
+                # Small random rotation
+                angle = np.random.uniform(-7, 7)
+                M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+                rotated = cv2.warpAffine(img, M, (w, h))
+
+                # Small random shift
+                dx = np.random.randint(-1, 2)
+                dy = np.random.randint(-1, 2)
+                M_shift = np.float32([[1, 0, dx], [0, 1, dy]])
+                shifted = cv2.warpAffine(rotated, M_shift, (w, h))
+
+                aug_batch[i] = shifted.astype(np.float32).reshape(h, w, 1) / 255.0
+
+            probabilities += model.predict(aug_batch, verbose=0)
+
+        probabilities /= (n_augments + 1)
+
     predictions = np.argmax(probabilities, axis=1).tolist()
     confidences = np.max(probabilities, axis=1).tolist()
 
@@ -297,7 +329,7 @@ def recognize_equation(image, model_path: Optional[str] = None) -> dict:
 
     # 3. Convert predictions to characters and equation
     characters = predictions_to_characters(predictions, label_map)
-    equation = build_equation_string(characters)
+    equation = build_equation_string(characters, confidences)
 
     # 4. Validate and solve
     is_valid, error_msg = validate_equation(equation)

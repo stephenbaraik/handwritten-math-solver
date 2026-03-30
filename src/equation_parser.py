@@ -51,23 +51,52 @@ def predictions_to_characters(predictions: list, label_map: dict = None) -> list
     return [label_map.get(p, "?") for p in predictions]
 
 
-def build_equation_string(characters: list) -> str:
+def build_equation_string(characters: list,
+                          confidences: list = None) -> str:
     """
     Join predicted characters into an equation string.
 
-    Merges consecutive digits into multi-digit numbers.
+    Applies confidence-weighted context repair:
+      - A lone digit between two digit groups with low confidence is likely
+        a misrecognized operator (e.g., '+' misread as '7').
+      - Consecutive operators are collapsed (keeps the one with higher confidence).
+      - Empty parentheses are removed.
+
     Example: ["1", "2", "+", "3"] -> "12+3"
     """
-    # Characters are already strings.
     chars = list(characters)
+    confs = list(confidences) if confidences else [1.0] * len(chars)
 
-    # Context repair: single-character operator slot between numbers should not
-    # become a stray digit due to symbol confusion (e.g., '+' -> '7').
+    operators = {"+", "-", "*", "/"}
+
+    # Pass 1: Detect a lone digit sitting between digit groups with low
+    # confidence — likely a misrecognized operator
     for i in range(1, len(chars) - 1):
-        if chars[i].isdigit() and chars[i - 1].isdigit() and chars[i + 1].isdigit():
+        if (chars[i].isdigit()
+                and chars[i - 1].isdigit()
+                and chars[i + 1].isdigit()
+                and confs[i] < 0.85):
             chars[i] = "+"
 
-    return "".join(chars)
+    # Pass 2: If two operators appear consecutively, keep the higher-confidence one
+    i = 0
+    while i < len(chars) - 1:
+        if chars[i] in operators and chars[i + 1] in operators:
+            if confs[i] >= confs[i + 1]:
+                chars.pop(i + 1)
+                confs.pop(i + 1)
+            else:
+                chars.pop(i)
+                confs.pop(i)
+        else:
+            i += 1
+
+    # Pass 3: Remove empty parentheses "()"
+    result = "".join(chars)
+    while "()" in result:
+        result = result.replace("()", "")
+
+    return result
 
 
 def validate_equation(equation: str) -> tuple:
@@ -182,7 +211,7 @@ def process_predictions(
         dict with keys: characters, equation, answer, valid, error
     """
     characters = predictions_to_characters(predictions, label_map)
-    equation = build_equation_string(characters)
+    equation = build_equation_string(characters, confidences)
     is_valid, error_msg = validate_equation(equation)
     answer = solve_equation(equation) if is_valid else f"Error: {error_msg}"
 

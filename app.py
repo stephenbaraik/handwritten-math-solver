@@ -549,6 +549,68 @@ def _main() -> None:
         st.markdown('<div class="panel">', unsafe_allow_html=True)
         st.subheader("Model Performance Analysis")
         _render_metrics_panel(model_path)
+
+        # Confusion matrix heatmap
+        cm_path = os.path.join(os.path.dirname(model_path), "confusion_matrix.npy")
+        if not os.path.isfile(cm_path):
+            cm_path = os.path.join(config.MODEL_DIR, "confusion_matrix.npy")
+        if os.path.isfile(cm_path):
+            st.subheader("Confusion Matrix")
+            cm = np.load(cm_path)
+            label_names = list(config.LABEL_MAP.values())
+
+            fig_cm, ax_cm = plt.subplots(figsize=(10, 8))
+            im = ax_cm.imshow(cm, interpolation="nearest", cmap="Blues")
+            fig_cm.colorbar(im, ax=ax_cm)
+            ticks = np.arange(len(label_names))
+            ax_cm.set_xticks(ticks)
+            ax_cm.set_xticklabels(label_names, rotation=45, ha="right")
+            ax_cm.set_yticks(ticks)
+            ax_cm.set_yticklabels(label_names)
+            thresh = cm.max() / 2.0
+            for i in range(cm.shape[0]):
+                for j in range(cm.shape[1]):
+                    ax_cm.text(
+                        j, i, format(cm[i, j], "d"),
+                        ha="center", va="center",
+                        color="white" if cm[i, j] > thresh else "black",
+                        fontsize=7,
+                    )
+            ax_cm.set_ylabel("True Label")
+            ax_cm.set_xlabel("Predicted Label")
+            fig_cm.tight_layout()
+            st.pyplot(fig_cm, use_container_width=True)
+
+            # Per-class accuracy bar chart
+            st.subheader("Per-Class Accuracy")
+            per_class_acc = []
+            for i in range(len(label_names)):
+                total = cm[i].sum()
+                correct = cm[i, i] if i < cm.shape[1] else 0
+                acc = correct / total if total > 0 else 0
+                per_class_acc.append({"class": label_names[i], "accuracy": round(acc, 3)})
+
+            fig_bar, ax_bar = plt.subplots(figsize=(10, 4))
+            classes = [d["class"] for d in per_class_acc]
+            accs = [d["accuracy"] for d in per_class_acc]
+            colors = ["#0d9488" if a >= 0.9 else "#f59e0b" if a >= 0.7 else "#ef4444"
+                       for a in accs]
+            ax_bar.bar(classes, accs, color=colors)
+            ax_bar.set_ylim(0, 1.05)
+            ax_bar.set_ylabel("Accuracy")
+            ax_bar.set_title("Per-Class Accuracy")
+            ax_bar.axhline(y=0.9, color="#0d9488", linestyle="--", alpha=0.5, label="90%")
+            ax_bar.legend()
+            for i, v in enumerate(accs):
+                ax_bar.text(i, v + 0.02, f"{v:.0%}", ha="center", fontsize=8)
+            fig_bar.tight_layout()
+            st.pyplot(fig_bar, use_container_width=True)
+
+        # Confusion matrix PNG if available
+        cm_png = os.path.join(os.path.dirname(model_path), "confusion_matrix.png")
+        if not os.path.isfile(cm_png):
+            cm_png = os.path.join(config.MODEL_DIR, "confusion_matrix.png")
+
         st.markdown("</div>", unsafe_allow_html=True)
 
 
