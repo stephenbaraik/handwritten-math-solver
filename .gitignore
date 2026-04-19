@@ -36,3 +36,17 @@ Thumbs.db
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Python tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# LaTeX/report artifacts
+*.aux
+*.log
+*.out
+*.toc
+
+# Local report files
+report.pdf
+report.tex
